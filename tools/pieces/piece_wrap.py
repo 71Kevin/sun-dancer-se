@@ -25,6 +25,24 @@ STRAP_W = 0.46
 STRAP_T = 0.085
 STRAP_OFF = 0.17
 HALTER = [(-3.75, 4.6, 103.2), (-4.55, 2.2, 106.6), (-4.75, -0.6, 109.0), (-3.9, -3.6, 110.0), (-2.2, -5.5, 110.3)]
+# (round 9) the strap runs this far down onto the cup's top corner (in the breast chart), lying on the cup's outer
+# face, and ends under a small gold rivet (round 10: under a gold sun clasp); over the cup it takes the cup's own
+# weights and slider data (attach_halter)
+HALTER_OVERLAP = 0.85
+STRAP_ON_CUP = STRAP_T * 0.5 + 0.025     # the strap's centre line over the cup's outer face
+STRAPS = "WrapStraps"                    # (round 9) the halter in gold: a shape of its own, drawn with the gold shader
+# (round 10) where the strap is sewn to the cup, a small gold sun with an amber bead (it replaces round 9's rivet): the
+# strap's clasp. Centred on the strap HALTER_SUN_AT from its end on the cup (measured along the strap), its solid disc
+# covers the end and its rays reach up toward the corner's tip, from where the strap runs on to the neck: the strap
+# goes into the clasp. (Measured on the first builds: centred 0.42 below the tip it sat on the cup's edge, 0.1 inside
+# the outline, and the strap's last 0.5 on the cup showed below it as a stub; centred 0.34 from the end, the strap
+# still showed between the lower rays; centred 0.2 from the end with 0.56 rays, the upper rays reached the rolled rim
+# at the corner's tip, which came through them on a few CBBE 3BA presets.) Its rays stop short of that rim.
+HALTER_SUN_R = 0.3          # the disc
+HALTER_SUN_RAY = 0.2        # the 12 rays beyond it
+HALTER_SUN_THICK = 0.07
+HALTER_SUN_AT = 0.1
+BAND_SHAPE = "WrapBand"     # (round 10) the underbust band in engraved gold: a shape of its own, drawn with the gold shader
 INTIMATE = ("Vagina", "Pussy", "Clitoral", "Anus", "Anal", "Labia", "Clit")
 # (Round 4 tried keeping the skin under the briefs in a partition of its own, hidden by a second slot on the items
 # with the briefs, as UBE does with partition 53. Rejected: every free-looking slot is used in the player's load
@@ -524,6 +542,8 @@ def band_parts(proxy):
     parts = solid_parts("band", "Wrap", v, tt, uv, w, D, BAND_THICK, ("band", "patch:lining", "patch:edge"),
                         ("leather", "lining", "edge"), rim_segments=2, attrs={"S": a["S"]},
                         split_outer=island_splitter("S", [0.5 * a["S"].max()], "band"))
+    for p in parts:
+        p.band = True     # (round 10) turned to gold at the end of build(): it is leather for the skin trim and fit
     tree = mk_blend.bvh(v, tt)
     zc = 0.5 * (BAND[0] + BAND[1])
     out = {}
@@ -603,27 +623,204 @@ def clasp_parts(anchor, proxy):
     return out
 
 
-def halter_parts(proxy, apexes):
+def cup_signed_inside(points, cup_v, cup_t, tree=None):
+    """For points near a cup surface: the nearest point on it, its normal (turned away from the body side: the
+    cup's outer face), and how far inside the cup's outline the point lies (distance from the edge measured on the
+    cup; negative beyond the edge, by the distance past it along the surface)."""
+    tree = tree or mk_blend.bvh(cup_v, cup_t)
+    loc, cn, face, _ = mk_blend.nearest(tree, points)
+    tri = cup_t[face]
+    bc = mk_blend.barycentric(loc, cup_v[tri[:, 0]], cup_v[tri[:, 1]], cup_v[tri[:, 2]])
+    ed = np.einsum("nk,nk->n", bc, mk_geom.edge_distance(cup_v, cup_t)[tri])
+    vn = mk_geom.vertex_normals(cup_v, cup_t)
+    cn = mk_geom.normalize(np.einsum("nk,nkd->nd", bc, vn[tri]))
+    d = points - loc
+    tang = d - cn * (d * cn).sum(1, keepdims=True)
+    return loc, cn, ed - np.linalg.norm(tang, axis=1), (tri, bc)
+
+
+def halter_parts(proxy, cups):
     """The halter straps from the cups round the neck, meeting at the nape in a small flat knot (under the Collar's
     torque when it is worn). The earlier ring knot with two tails hanging down the back read, together with the old
-    collar's back pendant, as a necklace worn back to front."""
+    collar's back pendant, as a necklace worn back to front.
+
+    (round 9) Each strap starts HALTER_OVERLAP down on the cup's top corner, lying on the cup's outer face, and ends
+    there under a small gold rivet, sewn on: it used to stop just above the corner's tip, butted against the cup's
+    rolled rim, and on the Sheer Wrap (no rim) its rounded end hung over the skin a little above the cup. Over the cup
+    it takes the cup's own weights and slider data (attach_halter): strap and cup cannot part for any body or pose.
+    (round 10) The rivet became a small gold sun with an amber bead over the junction (HALTER_SUN_*), rigid on the cup.
+    cups: per side (-1, 1) the cup surface (v, t, chart attrs) from cup_parts."""
     parts = []
     # the knot sits in the middle of the Collar torque's slim back (z 109.7 to 110.9 at the nape), under it
     nape = np.array([0.0, -5.75, 110.15])
-    for side, apex in zip((-1, 1), apexes):
-        ctrl = [apex + np.array([0, 0, 0.15])] + [np.array([abs(x) * side, y, z]) for x, y, z in HALTER] + \
+    for side, (cv, ct, ca) in zip((-1, 1), cups):
+        tag = "L" if side < 0 else "R"
+        # the start: on the cup, HALTER_OVERLAP below the corner's tip, midway across the corner (at least 0.3 inside
+        # its outline); the spline runs from there straight to the strap's first control point, over the tip (through
+        # the tip itself as a control point it bent sideways at the edge)
+        i_apex = int(np.argmax(ca["t"]))
+        t_start = ca["t"][i_apex] - HALTER_OVERLAP
+        band = np.abs(ca["t"] - t_start) < 0.12
+        s_mid = 0.5 * (ca["s"][band].min() + ca["s"][band].max())
+        inner = np.nonzero(mk_geom.edge_distance(cv, ct) >= 0.3)[0]
+        start = cv[inner[int(np.argmin(np.hypot(ca["s"][inner] - s_mid, ca["t"][inner] - t_start)))]]
+        ctrl = [start] + [np.array([abs(x) * side, y, z]) for x, y, z in HALTER] + \
             [nape + np.array([side * 0.15, 0, 0])]
         path, nrm = surface_path(proxy, ctrl, STRAP_OFF, samples=12)
+        # over the cup the strap lies on the cup's outer face (it rises over the rolled rim at the corner's edge)
+        tree = mk_blend.bvh(cv, ct)
+        loc, cn, inside, _ = cup_signed_inside(path, cv, ct, tree)
+        cn = cn * np.sign((cn * nrm).sum(1, keepdims=True) + 1e-9)
+        k = np.clip((inside + 0.35) / 0.4, 0, 1)
+        k = k * k * (3 - 2 * k)
+        # (lifted along the cup's normal only: past the edge the nearest cup point is on the edge, and pulling the
+        # strap toward it kinked the strap sideways where it climbs onto the cup)
+        h = ((path - loc) * cn).sum(1)
+        path = path + cn * ((STRAP_ON_CUP - h) * k)[:, None]
+        nrm = mk_geom.normalize(nrm * (1 - k)[:, None] + cn * k[:, None])
         v, t, uv = ribbon(path, nrm, STRAP_W, STRAP_T, segs=8)
         w, D = bind(v, t, proxy, smooth_iters=2)
         D = mk_fit.garment_conform(v, D, proxy)
-        parts.append(Part("halter" + ("L" if side < 0 else "R"), "Wrap", v, t, uv, "patch:strap", "leather", w, D))
+        p = Part("halter" + tag, "Wrap", v, t, uv, "patch:strap", "leather", w, D)
+        # how much of the cup's data each vertex takes (attach_halter): all of it over the cup, fading out over the
+        # first unit of strap past the corner (there the body's data and the cup's are nearly the same)
+        kb = np.clip((inside + 1.0) / 1.0, 0, 1)
+        kb = kb * kb * (3 - 2 * kb)
+        p.on_cup = np.concatenate([np.repeat(kb, 8), kb[[0, -1]]])
+        p.cup = "cup" + tag
+        parts.append(p)
+        # (round 10) the sun clasp over the junction (round 9 had a small rivet over the strap's end, on the cup; in
+        # game the strap still read as butted against the cup's corner): centred on the strap HALTER_SUN_AT from its
+        # end (interpolated: the path's points are ~0.3 apart), lying on the strap, one ray pointing along it, an
+        # amber bead in the middle
+        L = np.concatenate([[0], np.cumsum(np.linalg.norm(np.diff(path, axis=0), axis=1))])
+        i1 = int(np.clip(np.searchsorted(L, HALTER_SUN_AT), 1, len(L) - 1))
+        f = float(np.clip((HALTER_SUN_AT - L[i1 - 1]) / max(L[i1] - L[i1 - 1], 1e-9), 0, 1))
+        j = i1 - 1 if f < 0.5 else i1       # (the ribbon ring whose weights the clasp starts from)
+        pc = path[i1 - 1] * (1 - f) + path[i1] * f
+        nc = mk_geom.normalize((nrm[i1 - 1] * (1 - f) + nrm[i1] * f)[None])[0]
+        along = mk_geom.normalize((path[i1] - path[i1 - 1])[None])[0]
+        sc = pc + nc * (STRAP_T * 0.5 + HALTER_SUN_THICK * 0.5 + 0.01)
+        sv, st, suv = sun_disc(sc, nc, along, HALTER_SUN_R, HALTER_SUN_THICK, rays=12, ray_len=HALTER_SUN_RAY,
+                               rings=4)
+        gv, gt, guv = dome(sc + nc * (HALTER_SUN_THICK * 0.5 + 0.012), nc, 0.13, 0.08, seg=16, rings=4)
+        # the disc is sewn on like the strap under it: every vertex takes the cup's data right under it (attach_halter),
+        # so the cup cannot push through it for any body (a rigid disc let the 3BA cups through by up to 0.9 on a few
+        # presets: the cup's corner stretches unevenly under it); the bead stays rigid, on the disc's centre
+        for name, pv, pt, puv, island, mat, rigid in (("halter_sun" + tag, sv, st, suv, "patch:gold", "gold", False),
+                                                      ("halter_sungem" + tag, gv, gt, guv, "patch:amber", "gem", True)):
+            r = Part(name, "Wrap", pv, pt, puv, island, mat, np.repeat(w[j * 8][None], len(pv), 0),
+                     np.repeat(D[j * 8][None], len(pv), 0))
+            r.on_cup = np.ones(len(pv))
+            r.cup = "cup" + tag
+            r.rigid = rigid
+            parts.append(r)
     loc, nrm, _, _ = mk_blend.nearest(proxy.tree, nape[None])
     c = loc[0] + nrm[0] * (STRAP_OFF + STRAP_T)
     kv, kt, kuv = dome(c, nrm[0], 0.34, 0.08, seg=16, rings=4)
     w, D = rigid_bind(kv, proxy, loc[0])
     parts.append(Part("halter_knot", "Wrap", kv, kt, kuv, "patch:strap", "leather", w, D))
     return parts
+
+
+def attach_halter(parts):
+    """(round 9) The straps' stretch over the cups (and the rivets) take the weights and slider data of the cup
+    surface right under them (the cup's outer layer, as it is now: after the skin weights, after a fitting), kept in
+    front of the cup for every slider; past the cup's corner they fade back to their own over a unit of strap. Called
+    after the piece's skin weights and again after each sample fitting of the cups (UBE, Sheer, 3BA): the strap
+    follows the cup it is sewn to, so the two cannot part for any body or pose."""
+    cups = {p.name: p for p in parts if p.name in ("cupL", "cupR")}
+    for p in parts:
+        k = getattr(p, "on_cup", None)
+        cup = cups.get(getattr(p, "cup", None))
+        if k is None or cup is None or not (k > 0).any() or p.D is None:
+            continue
+        cb = surface_body(cup.v, cup.t, cup.w, cup.D)
+        sel = np.nonzero(k > 0)[0]
+        rigid = getattr(p, "rigid", False)
+        pts = np.repeat(p.v.mean(0)[None], len(sel), 0) if rigid else p.v[sel]
+        _, _, _, (tri, bc) = cup_signed_inside(pts, cup.v, cup.t, cb.tree)
+        wc = np.einsum("nk,nkb->nb", bc, np.asarray(cup.w)[tri])
+        Dc = np.einsum("nk,nkst->nst", bc, np.asarray(cup.D, dtype=np.float64)[tri])
+        Dc = mk_fit.garment_conform(p.v[sel], Dc, cb)
+        kk = k[sel]
+        w = np.array(p.w, dtype=np.float64)
+        D = np.array(p.D, dtype=np.float64)
+        # bones and sliders by name (after the 3BA conversion each part keeps its own bone list): the cup's bones
+        # the strap lacks are added to it
+        pb, cbn = list(getattr(p, "bones", None) or []), list(getattr(cup, "bones", None) or [])
+        if pb and cbn and pb != cbn:
+            for b in cbn:
+                if b not in pb:
+                    pb.append(b)
+            w = np.concatenate([w, np.zeros((len(w), len(pb) - w.shape[1]))], 1)
+            wm = np.zeros((len(sel), len(pb)))
+            for j, b in enumerate(cbn):
+                wm[:, pb.index(b)] += wc[:, j]
+            wc = wm
+            p.bones = pb
+        ps, cs = list(getattr(p, "sliders", None) or []), list(getattr(cup, "sliders", None) or [])
+        if ps and cs and ps != cs:
+            Dm = D[sel].copy()
+            for j, s in enumerate(cs):
+                if s in ps:
+                    Dm[:, ps.index(s)] = Dc[:, j]
+            Dc = Dm
+        w[sel] = w[sel] * (1 - kk)[:, None] + wc * kk[:, None]
+        w[sel] /= np.maximum(w[sel].sum(1, keepdims=True), 1e-9)
+        D[sel] = D[sel] * (1 - kk)[:, None, None] + Dc * kk[:, None, None]
+        if rigid:
+            w[:] = w[sel].mean(0)
+            D[:] = D[sel].mean(0)
+        p.w = w.astype(np.asarray(p.w).dtype)
+        p.D = D.astype(np.asarray(p.D).dtype)
+    sync_clasp_beads(parts)
+
+
+def strap_carriers(parts):
+    """(round 10) The straps' surfaces for their fitting over the cups: the halter ribbons and knot, without the sun
+    clasps. The clasps' discs are sewn on (attach_halter: the cup's data under every vertex, kept in front of it for
+    every slider) and their beads ride on them (sync_clasp_beads); fitted together with the ribbons, they changed the
+    ribbons' own fit, and on some CBBE 3BA presets the cup's rolled rim at the corner's tip came through the strap
+    (round 9 had none)."""
+    return [p for p in parts if p.shape == STRAPS and not p.name.startswith("halter_sun")]
+
+
+def sync_clasp_beads(parts):
+    """(round 10) Each sun clasp's amber bead takes the weights and slider data of its disc's centre (the disc
+    vertices nearest to the bead), so the bead rides on the disc. The sample fitting moves the parts one by one: the
+    disc, wider, was pushed off the cup further than the bead and buried it for many bodies. Called by attach_halter and
+    after every fitting of the straps (UBE, Sheer, 3BA); bones and sliders by name (after the 3BA conversion each part
+    keeps its own lists)."""
+    by_name = {p.name: p for p in parts}
+    for tag in ("L", "R"):
+        disc, bead = by_name.get("halter_sun" + tag), by_name.get("halter_sungem" + tag)
+        if disc is None or bead is None or disc.D is None or bead.D is None:
+            continue
+        near = np.argsort(np.linalg.norm(disc.v - bead.v.mean(0), axis=1))[:8]
+        dw = np.asarray(disc.w, dtype=np.float64)[near].mean(0)
+        dD = np.asarray(disc.D, dtype=np.float64)[near].mean(0)
+        db, bb = list(getattr(disc, "bones", None) or []), list(getattr(bead, "bones", None) or [])
+        if db and bb and db != bb:
+            for b in db:
+                if b not in bb:
+                    bb.append(b)
+            w = np.zeros(len(bb))
+            for j, b in enumerate(db):
+                w[bb.index(b)] += dw[j]
+            bead.bones = bb
+        else:
+            w = dw
+        ds, bs = list(getattr(disc, "sliders", None) or []), list(getattr(bead, "sliders", None) or [])
+        if ds and bs and ds != bs:
+            D = np.asarray(bead.D, dtype=np.float64).mean(0)
+            for j, s in enumerate(ds):
+                if s in bs:
+                    D[bs.index(s)] = dD[j]
+        else:
+            D = dD
+        bead.w = np.repeat(w[None], len(bead.v), 0).astype(np.asarray(bead.w).dtype)
+        bead.D = np.repeat(D[None], len(bead.v), 0).astype(np.asarray(bead.D).dtype)
 
 
 # ---------------------------------------------------------------- helpers for the briefs (piece_briefs)
@@ -704,11 +901,11 @@ def build(body, proxy=None, log=print, conform=True, corpus=None):
     proxy = proxy or make_proxy(body)
     log("proxy %.1fs (cavity verts removed %s, caps %s)" % (time.time() - t0, getattr(proxy, "removed", "?"),
                                                            getattr(proxy, "caps", "?")))
-    parts, apexes, fringe = [], [], []
+    parts, cup_surfs, fringe = [], [], []
     for side in (-1, 1):
         p, fr, apex, cup = cup_parts(body, proxy, side)
         parts += p
-        apexes.append(apex)
+        cup_surfs.append(cup[:3])
         fringe += fringe_parts(proxy, cup, side)
     log("cups %.1fs, fringe %d parts" % (time.time() - t0, len(fringe)))
     bparts, anchors, band_surface = band_parts(proxy)
@@ -716,7 +913,7 @@ def build(body, proxy=None, log=print, conform=True, corpus=None):
     fringe += band_fringe(proxy, band_surface)
     parts += medallion_parts(anchors["front"], proxy)
     parts += clasp_parts(anchors["back"], proxy)
-    parts += halter_parts(proxy, apexes)
+    parts += halter_parts(proxy, cup_surfs)
     log("band, medallion, clasp, halter %.1fs" % (time.time() - t0))
     parts += fringe
     for p in parts:
@@ -741,15 +938,38 @@ def build(body, proxy=None, log=print, conform=True, corpus=None):
         ts = np.concatenate([p.t + o for p, o in zip(outer, np.cumsum([0] + [len(p.v) for p in outer[:-1]]))])
         _, _, _, dist = mk_blend.nearest(mk_blend.bvh(vs, ts), body.v)
         near = np.nonzero(kept & (dist < 1.2))[0]
+        # (and every kept vertex the clipping test counts as covered: a ray out along its normal meets the garment)
+        import mk_conform
+        cov = mk_conform.covered(mk_conform.Skin(body.v, tri[keep_tris], body.D, body.slider_names), vs, ts)
+        near = np.union1d(near, cov[kept[cov]])
         samples = [vals for _, vals in (corpus if corpus is not None else mk_preset.corpus(body.slider_attrs))]
-        D_conf, hist = mk_fit.conform_samples(body, D_conf, tri[keep_tris], near, outer, samples,
-                                              skip=mk_export.NO_GARMENT, rounds=20)
+        D_conf, hist = mk_conform.conform_skin(body, D_conf, tri[keep_tris], near, outer, samples,
+                                               skip=mk_export.NO_GARMENT, rounds=24, log=log, label="wrap skin")
+        hist = [h[1] / max(h[0], 1) for h in hist]
         under = np.union1d(under, near)
         log("conform %d skin verts over %d preset samples, pokes per sample %s %.1fs"
             % (len(under), len(samples), " ".join("%.1f" % h for h in hist), time.time() - t0))
     follow_skin(parts, body, tri[keep_tris])
+    attach_halter(parts)
     for p in parts:
-        if p.mat in ("gold", "gem"):
+        if p.name.startswith("halter"):
+            # (round 9) the halter straps, their knot and rivets in gold, the same polished gold as the jewellery
+            # (the straps were brown leather); the geometry, weights and slider data are the leather straps'.
+            # (round 10) the sun clasps' amber beads keep their stone
+            if p.mat == "gem":
+                p.shape = STRAPS
+            else:
+                p.island, p.mat, p.shape = "patch:gold", "gold", STRAPS
+        elif getattr(p, "band", False) and not p.name.endswith("_in"):
+            # (round 10) the underbust band (the strap across the back, with the clasp) in gold, like the Loincloth's
+            # belt in round 9: its face engraved gold (make_textures.gold, the armlets' rays and borders, islands
+            # band0/band1), its rolled edge polished gold, in a shape of its own drawn with the gold shader; the lining
+            # under it stays cloth. Geometry, weights and slider data are the leather band's (it was leather up to here
+            # for the skin trim and the fitting)
+            if p.island.startswith("patch:"):
+                p.island = "patch:gold"
+            p.mat, p.shape = "gold", BAND_SHAPE
+        elif p.mat in ("gold", "gem"):
             p.shape = "WrapGold"
         elif p.name.endswith("_in"):
             p.shape = "WrapLining"

@@ -1,6 +1,13 @@
 """Sun Dancer Sandals (slot 37): flat leather sandals on the UBE feet (the feet are part of the mesh) with a
 toe strap, crossed instep straps, an ankle ring with a gold stud, a heel strap, and straps crossing up the calf to a
-gold-studded calf band. A small high-heels offset lifts the character by the sole thickness (RaceMenu)."""
+gold-studded calf band. A small high-heels offset lifts the character by the sole thickness (RaceMenu).
+
+The soles (round 8): a dense slab under each foot whose top is a footbed just under the sole of the foot (it touches
+the heel, the ball and the toe pads and rises a little under the arch) and whose underside follows the foot's lower
+envelope (flat from heel to ball, turned up under the toes); every column of the slab takes the weights and slider
+data of the skin straight above it. Until round 7 the top was a flat fan (one centre vertex and the rim) at the
+foot's lowest point: its long triangles could not bend with the ball and the toes, and in game the foot lifted off
+the sole (the heel floating over it, a step under the arch, the sole hanging below the toes)."""
 import os
 import pickle
 
@@ -21,6 +28,12 @@ SEAM = (10.6, 11.4)          # feet mesh below, body mesh above (z)
 ANKLE_Z = 9.3
 CALF_TOP = 25.0
 TURNS = 1.25
+SOLE_RINGS = 14       # concentric rings of the sole's faces (centre to rim)
+SOLE_SEGS = 96        # points round the rim
+SOLE_GAP = 0.03       # the footbed under the skin
+ARCH_MAX = 0.3        # how far the footbed rises under the arch (higher arches keep a little open space, as in life)
+SOLE_STEP = 0.2       # grid of the height maps
+TOE_SPRING = 0.35     # how far the sole's front may turn up under the toes
 
 
 class Union:
@@ -121,48 +134,167 @@ def foot_info(feet, side):
     return fv, fv[:, 0].mean()
 
 
+def lower_hull_1d(x, z):
+    """Lower convex hull of the points (x, z) (x increasing): the line a straight edge laid under them touches."""
+    h = []
+    for p in zip(x, z):
+        while len(h) >= 2 and (h[-1][0] - h[-2][0]) * (p[1] - h[-2][1]) - (h[-1][1] - h[-2][1]) * (p[0] - h[-2][0]) <= 0:
+            h.pop()
+        h.append(p)
+    return np.array(h)
+
+
+def fill_grid(G, iters=300):
+    """NaN cells of a 2D grid filled by repeated averaging of their neighbours (the known cells stay)."""
+    G = np.array(G, dtype=np.float64)
+    known = np.isfinite(G)
+    if not known.any():
+        return np.zeros_like(G)
+    G[~known] = np.nanmean(G)
+    for _ in range(iters):
+        P = np.pad(G, 1, mode="edge")
+        avg = 0.25 * (P[:-2, 1:-1] + P[2:, 1:-1] + P[1:-1, :-2] + P[1:-1, 2:])
+        G = np.where(known, G, avg)
+    return G
+
+
+def blur_grid(G, passes):
+    for _ in range(passes):
+        P = np.pad(G, 1, mode="edge")
+        G = (4 * G + P[:-2, 1:-1] + P[2:, 1:-1] + P[1:-1, :-2] + P[1:-1, 2:]) / 8.0
+    return G
+
+
+def bilinear(G, xs, ys, pts):
+    fx = np.clip((pts[:, 0] - xs[0]) / (xs[1] - xs[0]), 0, len(xs) - 1.001)
+    fy = np.clip((pts[:, 1] - ys[0]) / (ys[1] - ys[0]), 0, len(ys) - 1.001)
+    i, j = np.floor(fx).astype(int), np.floor(fy).astype(int)
+    a, b = fx - i, fy - j
+    return (G[i, j] * (1 - a) * (1 - b) + G[i + 1, j] * a * (1 - b) + G[i, j + 1] * (1 - a) * b +
+            G[i + 1, j + 1] * a * b)
+
+
+def sole_heights(feet, ring, z_from):
+    """Height maps over the sole's outline (a regular grid): S the skin straight above (the sole of the foot, filled
+    smoothly outside it); E the sole's line, level across the foot and, along it, the lower convex hull of the lowest
+    skin of each row, so it touches the heel, the ball and the toe pads, bridges the arch and turns up under the toes;
+    K how far inside the foot's outline each point lies (0 at the outline, 1 from 1 unit in), for the footbed."""
+    lo, hi = ring.min(0) - 0.6, ring.max(0) + 0.6
+    xs = np.arange(lo[0], hi[0] + SOLE_STEP, SOLE_STEP)
+    ys = np.arange(lo[1], hi[1] + SOLE_STEP, SOLE_STEP)
+    X, Y = np.meshgrid(xs, ys, indexing="ij")
+    o = np.c_[X.ravel(), Y.ravel(), np.full(X.size, z_from)]
+    loc, nrm, _, dist = mk_blend.raycast(feet.tree, o, np.tile([0, 0, 1.0], (X.size, 1)), 8.0)
+    # only the sole of the foot counts: near the foot's outline the rays meet its sides higher up (up to 3 units)
+    sole = np.isfinite(dist) & (nrm[:, 2] < -0.3) & (loc[:, 2] < z_from + 2.2)
+    S = np.where(sole, loc[:, 2], np.nan).reshape(X.shape)
+    # the sole's line: a real sole is level from side to side (following the foot's sides up, the first try's rim
+    # stood 0.7-1.1 high all round), so per row the lowest skin, then a straight edge laid under those along the foot
+    rows = np.nonzero(np.isfinite(S).any(0))[0]
+    low = np.nanmin(S[:, rows], axis=0)
+    h = lower_hull_1d(ys[rows], low)
+    line = np.interp(ys, h[:, 0], h[:, 1])
+    # level behind the heel's contact (the heel's round back would curl the sole up there) and at most TOE_SPRING over
+    # the ball's contact in front (the toe tips stand 0.5 up)
+    yr = ys[rows]
+    rear, front = yr < yr.mean(), yr >= yr.mean()
+    heel = rows[rear][np.argmin(low[rear])]
+    ball = rows[front][np.argmin(low[front])]
+    line[:heel + 1] = line[heel]
+    line = np.minimum(line, line[ball] + TOE_SPRING)
+    E = np.repeat(line[None], len(xs), 0)
+    Sf = fill_grid(S)
+    # depth inside the outline, by erosion of the sole-of-the-foot mask (one grid step per pass)
+    inside = np.isfinite(S)
+    depth = np.zeros(S.shape)
+    m = inside.copy()
+    for k in range(int(1.0 / SOLE_STEP)):
+        P = np.pad(m, 1, constant_values=False)
+        m = m & P[:-2, 1:-1] & P[2:, 1:-1] & P[1:-1, :-2] & P[1:-1, 2:]
+        depth += m
+    K = depth / int(1.0 / SOLE_STEP)
+    K = blur_grid(K * K * (3 - 2 * K), 2)
+    return xs, ys, Sf, E, K
+
+
 def sole_parts(feet, union, side):
     fv, xc = foot_info(feet, side)
     bottom = fv[fv[:, 2] < fv[:, 2].min() + 0.9]
     hull = convex_hull_2d(bottom[:, :2])
     c = hull.mean(0)
-    hull = hull + mk_geom.normalize(hull - c) * 0.32
-    ring = mk_geom.resample_polyline(mk_geom.catmull_rom(hull, 4, closed=True), 72, closed=True)
-    z_top = fv[:, 2].min() + 0.02
-    z_bot = z_top - SOLE_T
-    n = len(ring)
-    top = np.c_[ring, np.full(n, z_top)]
-    bot = np.c_[ring, np.full(n, z_bot)]
-    ct, cb = np.r_[c, z_top], np.r_[c, z_bot]
-    v = np.vstack([top, bot, ct, cb])
-    tris = []
+    # the rim stands 0.2 out of the foot's outline (0.32 until round 7): a wider rim reaches below the bare foot when
+    # the foot tilts onto its toes or heel
+    hull = hull + mk_geom.normalize(hull - c) * 0.2
+    ring = mk_geom.resample_polyline(mk_geom.catmull_rom(hull, 4, closed=True), SOLE_SEGS, closed=True)
+    z_top = fv[:, 2].min() + 0.02          # (the straps' reference height, as before)
+    xs, ys, S, E, K = sole_heights(feet, ring, fv[:, 2].min() - 1.0)
+    # footbed: the sole's line plus the skin's rise above it, at most ARCH_MAX, well inside the foot's outline only
+    # (it fades to the line toward the outline, so the rim stays level); smoothed, since the rays between the toes find
+    # the webs higher up. Underside: the line less the thickness
+    T = E + np.clip(blur_grid(S, 2) - E, 0, ARCH_MAX) * K
+    # polar grid: rings scaled from the centre to the rim, the centre point first
+    n, R = len(ring), SOLE_RINGS
+    rr = np.arange(1, R + 1) / R
+    xy = np.vstack([c[None]] + [c + (ring - c) * r for r in rr])
+    zt = bilinear(T, xs, ys, xy) - SOLE_GAP
+    zb = bilinear(E, xs, ys, xy) - SOLE_GAP - SOLE_T
+    m = len(xy)
+    v = np.vstack([np.c_[xy, zt], np.c_[xy, zb]])
+    face = []
+
+    def idx(r, i):
+        return 0 if r == 0 else 1 + (r - 1) * n + (i % n)
     for i in range(n):
-        j = (i + 1) % n
-        tris += [[2 * n, i, j], [2 * n + 1, n + j, n + i], [i, n + i, n + j], [i, n + j, j]]
-    t = np.array(tris)
-    if side > 0:
-        t = t[:, ::-1].copy()
-    nrm = mk_geom.vertex_normals(v, t)
-    if np.dot(nrm[2 * n], [0, 0, 1]) < 0:
-        t = t[:, ::-1].copy()
-    uv = np.vstack([ring, ring, c[None], c[None]])
-    # each sole vertex takes the weights of the skin straight above it, so the sole bends with the ball of the
-    # foot and the toes exactly like the foot does (nearest-point weights put toe weights under the ball)
-    up = np.tile([0, 0, 1.0], (len(v), 1))
-    o = np.c_[v[:, :2], np.full(len(v), z_bot - 0.5)]
-    loc, _, _, dist = mk_blend.raycast(feet.tree, o, up, 6.0)
+        face.append([idx(0, 0), idx(1, i), idx(1, i + 1)])
+        for r in range(1, R):
+            a, b, cc, d = idx(r, i), idx(r, i + 1), idx(r + 1, i + 1), idx(r + 1, i)
+            face += [[a, d, cc], [a, cc, b]]
+    face = np.array(face)
+    top = face.copy()
+    bot = face[:, ::-1] + m
+    wall = []
+    for i in range(n):
+        a, b = idx(R, i), idx(R, i + 1)
+        wall += [[a, b + m, b], [a, a + m, b + m]]
+    wall = np.array(wall)
+
+    def orient(tris, want):
+        fn = np.cross(v[tris[:, 1]] - v[tris[:, 0]], v[tris[:, 2]] - v[tris[:, 0]])
+        flip = (fn * want).sum(1) < 0
+        tris = tris.copy()
+        tris[flip] = tris[flip][:, ::-1]
+        return tris
+    cen = v[wall].mean(1)
+    outw = np.c_[cen[:, :2] - c, np.zeros(len(wall))]
+    t = np.vstack([orient(top, np.array([0, 0, 1.0])), orient(bot, np.array([0, 0, -1.0])), orient(wall, outw)])
+    uv = np.vstack([xy, xy])
+    # every column takes the weights (and slider data) of the skin straight above it, so the slab bends with the ball
+    # of the foot and the toes exactly as the foot does (nearest-point weights put toe weights under the ball); outside
+    # the foot the skin nearest to it. Smoothed over the sole and kept to 4 bones
+    o = np.c_[xy, np.full(m, fv[:, 2].min() - 1.0)]
+    loc, _, _, dist = mk_blend.raycast(feet.tree, o, np.tile([0, 0, 1.0], (m, 1)), 8.0)
     miss = ~np.isfinite(dist)
     if miss.any():
-        l2, _, _, _ = mk_blend.nearest(feet.tree, np.c_[v[miss, :2], np.full(miss.sum(), z_top + 0.05)])
+        l2, _, _, _ = mk_blend.nearest(feet.tree, np.c_[xy[miss], zt[miss] + SOLE_GAP])
         loc[miss] = l2
     w, D = union.bind(loc)
-    return Part("sole%d" % side, "Sandals", v, t, uv, "patch:sole", "sole", w, D), (ring, z_top, xc, fv)
+    pairs = mk_geom.neighbor_pairs(face, m)
+    w = mk_geom.smooth(w, pairs, 3, 0.5)
+    w, _ = mk_fit.limit_influences(w, face)
+    # the slider data stay exactly the skin's (smoothed, the toe sliders' data spread under the ball and the sample fit
+    # had to push the sole down for them)
+    D = np.asarray(D, dtype=np.float32)
+    w = np.vstack([w, w])
+    D = np.concatenate([D, D])
+    part = Part("sole%d" % side, "Sandals", v, t, uv, "patch:sole", "sole", w, D)
+    part.underside = float(zb.min())
+    return part, (ring, z_top, xc, fv)
 
 
 def build(body, proxy, log=print, work=None):
     work = work or os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
                                 "cache")
-    fref = pickle.load(open(os.path.join(work, "ref", "feet.pkl"), "rb"))
+    fref = pickle.load(open(os.path.join(work, os.environ.get("MK_REF", "ref"), "feet.pkl"), "rb"))
     skel = pickle.load(open(os.path.join(work, "ref", "skeleton.pkl"), "rb"))
     feet = mk_fit.Body(fref, shape_names=("Feet",))
     union = Union(proxy, feet)
@@ -260,8 +392,13 @@ def build(body, proxy, log=print, work=None):
         p.sliders = list(union.sliders)
         p.shape = "SandalsGold" if p.mat in ("gold", "gem") else "Sandals"
     skin = feet_skin(fref, feet)
+    # the RaceMenu high-heels offset (SDTA, the "NPC" node lifted): the soles' underside lands exactly where the bare
+    # foot's lowest point stands (round 8: measured from the slab and the feet instead of the constant HH; the user
+    # saw the character float: the round-7 sole hung below the foot in animation while the lift stayed)
+    hh = round(max(0.0, float(feet.v[:, 2].min()) - min(p.underside for p in parts if hasattr(p, "underside"))), 2)
+    log("sandals: high-heels offset %.2f" % hh)
     return {"parts": parts, "bones": union.bones, "ref_body": feet, "skin": skin,
-            "extras": {"Sandals": [("SDTA", '[{"name":"NPC","pos":[0,0,%.2f]}]' % HH)]}}
+            "extras": {"Sandals": [("SDTA", '[{"name":"NPC","pos":[0,0,%.2f]}]' % hh)]}}
 
 
 def feet_skin(fref, feet):

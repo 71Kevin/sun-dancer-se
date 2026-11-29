@@ -43,7 +43,11 @@ VARIANTS = {
                              chains=(0.18, 0.5, 0.82), segs=3, hem_coins=5, rows_step=0.2, uv_scale=1.0),
                   back=dict(x_top=(-6.0, 6.0), x_bot=(-5.2, 5.2), z_bot=47.5, drop=1.0, off_top=0.26, off_bot=1.0,
                             chains=(0.18, 0.5, 0.82), segs=3, hem_coins=5, rows_step=0.2, uv_scale=1.0),
-                  body_z=(28.0, 84.0), physics=dict(mass=0.35, stiffness=14.0, swing=0.6)),
+                  # (round 8) side: in the cloth's plane the panels hang by gravity (spring 0.05, limit 0.4 rad):
+                  # held by the spring of 14 like the other axes, they tilted with the pelvis in the hip-shot idles
+                  # and the back panel read as crooked (mk_smp.system_xml, side_stiffness)
+                  body_z=(28.0, 84.0), physics=dict(mass=0.35, stiffness=14.0, swing=0.6, side=0.4,
+                                                    side_stiffness=0.05)),
 }
 
 
@@ -103,9 +107,14 @@ def belt_parts(proxy, stem, layer=None):
     uv = np.stack([a["S"], a["z0"] - center(a["theta"]) + BELT_HALF], 1)
     from ev_shapes import island_splitter
     L = a["S"].max()
-    parts = solid_parts("belt", stem, v, tt, uv, w, D, BELT_THICK, ("belt", "patch:lining", "patch:edge"),
-                        ("leather", "lining", "edge"), rim_segments=2, attrs={"S": a["S"]},
+    # (round 9) a gold girdle: the belt's face is engraved gold (make_textures.gold, the armlets' rays and borders)
+    # and its rolled edge polished gold, in a shape of its own drawn with the gold shader; the lining under it stays
+    # cloth. Geometry, weights and slider data are the leather belt's
+    parts = solid_parts("belt", stem, v, tt, uv, w, D, BELT_THICK, ("belt", "patch:lining", "patch:gold"),
+                        ("gold", "lining", "gold"), rim_segments=2, attrs={"S": a["S"]},
                         split_outer=island_splitter("S", [L / 3, 2 * L / 3], "belt"))
+    for p in parts:
+        p.belt = p.mat == "gold"
     tree = mk_blend.bvh(v, tt)
     gold = stem + "Gold"
 
@@ -531,7 +540,9 @@ def _build(body, proxy, log=print, skel=None, variant="short"):
         if getattr(p, "bones", None) is None or len(p.bones) != p.w.shape[1]:
             p.bones = list(proxy.bones)
         p.sliders = list(proxy.slider_names)
-        if p.mat in ("gold", "gem"):
+        if getattr(p, "belt", False):
+            p.shape = stem + "Belt"
+        elif p.mat in ("gold", "gem"):
             # chains in a shape of their own (a BSTriShape holds at most 65535 triangles)
             p.shape = stem + ("Chains" if any(k in p.name for k in ("chain", "suspender")) else "Gold")
         elif p.name.endswith("_in"):

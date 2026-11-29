@@ -40,6 +40,7 @@ PRESETS = mk_testpresets.TEST_PRESETS     # tools/presets.local.json, else UBE's
 ANIMS = [("mt_walkforward", 6), ("mt_runforward", 4), ("mt_sprintforward", 3), ("sneak_idle", 2),
          ("chair_idle", 3)]
 POKE_MIN = 0.05
+REF_NAME = os.environ.get("MK_REF", "ref")    # "ref_ube" for the public packages (build.ps1 -Public)
 t0 = time.time()
 
 
@@ -132,10 +133,29 @@ def candidates(skin_v, skin_t, garment_v, garment_t, reach=1.6, parallel=False):
         dot = np.zeros(len(skin_v))
         dot[ok] = (fn[face[ok]] * n[ok]).sum(1)
         ok &= dot > 0.5
+    else:
+        # (1.1) skin hidden in the body's own folds and cavities is never seen: the vulva's slit and canal, the anus,
+        # the navel (mk_conform.hidden_mask; 1.0 counted canal walls under the gusset as pokes up to 2.3 deep)
+        import mk_conform
+        region = mk_conform.pelvis_region(skin_v) & ok
+        if region.any():
+            ok &= ~mk_conform.hidden_mask(skin_v, mk_conform.fast_bvh(skin_v, skin_t), region)
     return np.nonzero(ok)[0]
 
 
-def pokes(skin_v, skin_t, idx, garment_v, garment_t, reach=2.5):
+SELF_REACH = 1.0
+_LOCAL = {}
+
+
+TURNED = [0]     # pokes left out because the skin turned over there (counted by pokes() when rest_n is given)
+
+
+def pokes(skin_v, skin_t, idx, garment_v, garment_t, reach=2.5, exposed=True, rest_n=None):
+    """Covered skin vertices that end up outside the garment (more than POKE_MIN). exposed (1.1): only those whose
+    way out is not blocked by the skin itself within SELF_REACH (a fold of skin over them hides them). rest_n (the
+    skin's normals at rest, 1.1): skin whose normal turned more than ~73 degrees from rest is a fold of the body
+    turning over under extreme sliders (the vulva's inner folds under the strongest presets): counted in TURNED,
+    not as clipping."""
     if len(idx) == 0:
         return 0, 0.0, np.zeros(0, dtype=np.int64)
     n = mk_geom.vertex_normals(skin_v, skin_t)[idx]
@@ -145,6 +165,18 @@ def pokes(skin_v, skin_t, idx, garment_v, garment_t, reach=2.5):
     outside_ok = np.isfinite(dout)
     _, gn2, _, din = mk_blend.raycast(tree, p + n * 0.005, -n, reach)
     poke = ~outside_ok & np.isfinite(din) & ((gn2 * n).sum(1) > 0) & (din > POKE_MIN)
+    if rest_n is not None and poke.any():
+        turned = poke & ((n * rest_n[idx]).sum(1) < 0.3)
+        TURNED[0] += int(turned.sum())
+        poke &= ~turned
+    if exposed and poke.any():
+        key = (id(skin_t), len(skin_t), len(idx), int(idx[0]))
+        if key not in _LOCAL:
+            _LOCAL[key] = skin_t[np.isin(skin_t, idx).any(1)]
+        sel = np.nonzero(poke)[0]
+        _, _, _, dself = mk_blend.raycast(mk_blend.bvh(skin_v, _LOCAL[key]), p[sel] + n[sel] * 0.02, n[sel],
+                                          SELF_REACH)
+        poke[sel[np.isfinite(dself)]] = False
     depth = np.where(poke, din, 0.0)
     return int(poke.sum()), float(depth.max(initial=0.0)), idx[poke]
 
@@ -229,9 +261,9 @@ class Poser:
 
 def main():
     os.makedirs(OUT, exist_ok=True)
-    ref = pickle.load(open(os.path.join(WORK, "ref", "body.pkl"), "rb"))
+    ref = pickle.load(open(os.path.join(WORK, REF_NAME, "body.pkl"), "rb"))
     body = mk_fit.Body(ref)
-    feet = mk_fit.Body(pickle.load(open(os.path.join(WORK, "ref", "feet.pkl"), "rb")), shape_names=("Feet",))
+    feet = mk_fit.Body(pickle.load(open(os.path.join(WORK, REF_NAME, "feet.pkl"), "rb")), shape_names=("Feet",))
     presets = pickle.load(open(os.path.join(WORK, "ref", "presets.pkl"), "rb"))
     attrs = list(body.slider_attrs) + [a for a in feet.slider_attrs if a["name"] not in body.slider_names]
     configs = [(p, w) for p in PRESETS for w in ((0.0, 1.0) if not QUICK else (1.0,))]
@@ -246,7 +278,10 @@ def main():
     log("projects loaded")
     tests = []   # (name, skin shapes, garment shape names (project, shape))
     w = projects["Wrap"]
-    tests.append(("Wrap vs skin", [w["BaseShape"]], [s for n, s in w.items() if n in ("Wrap", "WrapGold")]))
+    # (round 10) the gold underbust band is a shape of its own too (WrapBand); it counts wherever the Wrap did
+    cupsband = [w[n] for n in ("Wrap", "WrapBand") if n in w]
+    tests.append(("Wrap vs skin", [w["BaseShape"]], [s for n, s in w.items() if n in ("Wrap", "WrapGold",
+                                                                                       "WrapStraps", "WrapBand")]))
     # the skin as worn with the briefs: the Wrap's body without its partition under the briefs, which the game hides
     # while an item with the briefs (slot 55 too) is worn
     base = w["BaseShape"]
@@ -264,11 +299,16 @@ def main():
                   [s for n, s in sp.items() if n in ("Sandals", "SandalsGold")]))
     # the loincloth's belt and panels over the briefs worn with it (the briefs are now their own shapes)
     lo = projects["Loincloth"]
-    tests.append(("Loincloth vs briefs", [lo["Briefs"]], [lo["Loincloth"]]))
-    tests.append(("Collar vs halter", [w["Wrap"]], [projects["Collar"]["CollarGold"]]))
+    # (round 9) the gold belt is a shape of its own (LoinclothBelt), the gold halter straps too (WrapStraps)
+    tests.append(("Loincloth vs briefs", [lo["Briefs"]], [lo[n] for n in ("Loincloth", "LoinclothBelt") if n in lo]))
+    tests.append(("Collar vs halter", [w[n] for n in ("Wrap", "WrapStraps", "WrapBand") if n in w],
+                  [projects["Collar"]["CollarGold"]]))
+    # the straps sewn onto the cups' top corners stay in front of the cups
+    if "WrapStraps" in w:
+        tests.append(("Straps vs cups", cupsband, [w["WrapStraps"]]))
     # the cup fringe (and the other gold on the Wrap) must stay in front of the cups and band: a bead that sinks
     # behind the cup's surface is a hidden fringe
-    tests.append(("Fringe vs cups", [w["Wrap"]], [w["WrapGold"]]))
+    tests.append(("Fringe vs cups", cupsband, [w["WrapGold"]]))
     results = {"static": {}, "poses": {}}
     cand_cache = {}
     for name, skins, garments in tests:

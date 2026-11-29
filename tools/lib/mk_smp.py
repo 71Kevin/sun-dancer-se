@@ -126,9 +126,15 @@ def _vec(tag, x, y, z):
 
 def system_xml(kinematic, chains, body_shape, cloth_shape, mass=0.4, inertia=6.0, lin_damp=0.45, ang_damp=0.55,
                gravity=1.0, swing=0.55, side=0.22, twist=0.08, stiffness=12.0, spring_damp=0.6, margin=0.45,
-               body_margin=0.35, penetration=0.3, wind=0.5, tag="ev", swing_in=None):
+               body_margin=0.35, penetration=0.3, wind=0.5, tag="ev", swing_in=None, side_stiffness=None):
     """The SMP system: kinematic bones (the body bones the collision body uses, and the chain anchors), dynamic chain
     bones getting lighter and freer toward the hem, chain constraints, the private collision shapes.
+
+    side_stiffness: the spring of the swing in the cloth's own plane (about the bone's Y, the cloth's normal; None: the
+    same as the others). In FSMP's scale (a Skyrim unit is 1/70 m) gravity turns a chain segment with a torque of a few
+    tenths at most, so a spring of 12-14 holds the cloth at its rest pose against the pelvis: when the hips tilt (the
+    hip-shot idles roll the pelvis 15-21 degrees) the whole panel tilts with them. A spring near zero there, with a
+    wider side limit, lets gravity hang the panel straight down while the other springs keep it off the body.
 
     swing_in: a smaller limit for the swing toward the body than away from it (None: symmetric). FSMP (hdtSMP64)
     builds each constraint with bodyA = the chain bone and bodyB = the one above it, and Bullet measures the angles as
@@ -171,7 +177,9 @@ def system_xml(kinematic, chains, body_shape, cloth_shape, mass=0.4, inertia=6.0
             '\t\t' + _vec("linearLowerLimit", 0, 0, 0), '\t\t' + _vec("linearUpperLimit", 0, 0, 0),
             '\t\t' + _vec("angularLowerLimit", -twist, -side, z_lo),
             '\t\t' + _vec("angularUpperLimit", twist, side, z_hi),
-            '\t\t' + _vec("linearStiffness", 0, 0, 0), '\t\t' + _vec("angularStiffness", stiffness, stiffness, stiffness),
+            '\t\t' + _vec("linearStiffness", 0, 0, 0),
+            '\t\t' + _vec("angularStiffness", stiffness, stiffness if side_stiffness is None else side_stiffness,
+                          stiffness),
             '\t\t' + _vec("linearDamping", 0, 0, 0), '\t\t' + _vec("angularDamping", spring_damp, spring_damp, spring_damp),
             '\t\t' + _vec("linearEquilibrium", 0, 0, 0), '\t\t' + _vec("angularEquilibrium", 0, 0, 0),
             '\t\t' + _vec("linearBounce", 0, 0, 0), '\t\t' + _vec("angularBounce", 0, 0, 0),

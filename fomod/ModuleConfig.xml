@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<config xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://qconsulting.ca/fo3/ModConfig5.0.xsd">
+    <moduleName>Sun Dancer</moduleName>
+    <requiredInstallFiles>
+        <folder source="00 Core" destination="" priority="0" />
+    </requiredInstallFiles>
+    <installSteps order="Explicit">
+        <installStep name="Body">
+            <optionalFileGroups order="Explicit">
+                <group name="Bodies" type="SelectAny">
+                    <plugins order="Explicit">
+                        <plugin name="CBBE 3BA">
+                            <description>Always installed: the items, the scythes and the CBBE 3BA meshes for the base game's human and elf races, with the BodySlide group "Sun Dancer 3BA" (also listed under "3BA" and "CBBE"). Build it in BodySlide with your 3BA preset.</description>
+                            <conditionFlags>
+                                <flag name="cbbe3ba">On</flag>
+                            </conditionFlags>
+                            <typeDescriptor>
+                                <type name="Required" />
+                            </typeDescriptor>
+                        </plugin>
+                        <plugin name="UBE 2.0 patch">
+                            <description>The UBE 2.0 meshes for the UBE races: "[Tinesh] Sun Dancer UBE patch.esp" (load it after "[Tinesh] Sun Dancer.esp") and the BodySlide group "Sun Dancer" (also listed under "UBE" and "UBE Outfits"). Needs UBE 2.0. Recommended when UBE_AllRace.esp is active.</description>
+                            <files>
+                                <folder source="01 UBE" destination="" priority="0" />
+                            </files>
+                            <typeDescriptor>
+                                <dependencyType>
+                                    <defaultType name="Optional" />
+                                    <patterns>
+                                        <pattern>
+                                            <dependencies operator="And">
+                                                <fileDependency file="UBE_AllRace.esp" state="Active" />
+                                            </dependencies>
+                                            <type name="Recommended" />
+                                        </pattern>
+                                    </patterns>
+                                </dependencyType>
+                            </typeDescriptor>
+                        </plugin>
+                    </plugins>
+                </group>
+            </optionalFileGroups>
+        </installStep>
+    </installSteps>
+</config>

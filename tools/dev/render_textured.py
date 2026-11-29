@@ -31,6 +31,18 @@ LOWER = "Loincloth"
 if "--lower" in argv:
     LOWER = argv[argv.index("--lower") + 1]
     argv = argv[:argv.index("--lower")] + argv[argv.index("--lower") + 2:]
+# the top: Wrap or SheerWrap (1.1); the scythe: scythe (Eclipse) or sunscythe (1.1)
+WRAP, SCYTHE, SANDALS = "Wrap", "scythe", "Sandals"
+for opt in ("--wrap", "--scythe", "--sandals"):
+    if opt in argv:
+        val = argv[argv.index(opt) + 1]
+        argv = argv[:argv.index(opt)] + argv[argv.index(opt) + 2:]
+        if opt == "--wrap":
+            WRAP = val
+        elif opt == "--sandals":
+            SANDALS = val       # (round 8) Sandals or GoldenSandals
+        else:
+            SCYTHE = val
 WORK, DATA, OUT = argv[0], argv[1], argv[2]
 PRESET = argv[3] if len(argv) > 3 else mk_testpresets.MAIN_PRESET
 WEIGHT = float(argv[4]) if len(argv) > 4 else 1.0
@@ -93,7 +105,7 @@ def main():
     m_skin = material("skin", None, (0.78, 0.6, 0.5, 1))
     sd = os.path.join(DATA, "CalienteTools", "BodySlide", "ShapeData", "Sun Dancer")
     ct.SD = sd
-    for stem in ("Wrap", LOWER, "Sandals", "Bracelets", "Armlets", "Veils", "Collar", "Navel"):
+    for stem in (WRAP, LOWER, SANDALS, "Bracelets", "Armlets", "Veils", "Collar", "Navel"):
         if stem == "none" or not os.path.exists(os.path.join(sd, stem + ".nif")):
             continue
         nif = mk_nif.NifFile(os.path.join(sd, stem + ".nif"))
@@ -119,8 +131,9 @@ def main():
     ob = mk_blend.mesh_object("head", hd["v"], hd["t"])
     ob.data.materials.append(m_skin)
     # scythe held upright beside the figure
-    sc = mk_nif.NifFile(os.path.join(DATA, "meshes", "Tinesh", "SunDancer", "scythe.nif"))
-    m_sc = material("scythe", os.path.join(WORK, "tex", "EclipseScythe_d.png"))
+    sc = mk_nif.NifFile(os.path.join(DATA, "meshes", "Tinesh", "SunDancer", SCYTHE + ".nif"))
+    m_sc = material("scythe", os.path.join(WORK, "tex", {"sunscythe": "SunScythe", "goldsunscythe": "GoldenSunScythe"}
+                                           .get(SCYTHE, "EclipseScythe") + "_d.png"))
     for s in sc.shapes:
         sh = mk_nif.read_shape(s)
         v = sh["v"][:, [0, 2, 1]] * np.array([-1, 1, 1]) + np.array([34.0, 0.0, 62.0])
@@ -154,7 +167,10 @@ def main():
                           ("veilL", (1, 0.05, 0), (-19, -3, 90), 38), ("veilback", (0.25, 1, 0), (-14, -3, 88), 40),
                           ("arms", (0, -1, 0), (0, 0, 90), 64),
                           ("collar", (0.2, -1, -0.25), (0, 3, 104), 17), ("collarback", (0, 1, -0.15), (0, -4, 106), 17),
-                          ("beltback", (0, 1, 0.05), (0, -8, 71), 13)):
+                          ("beltback", (0, 1, 0.05), (0, -8, 71), 13),
+                          # (round 10) the sun clasps on the cups' corners, the gold band across the back
+                          ("halter", (0.12, -1, -0.15), (0, 6, 99), 16), ("bandback", (0, 1, 0.0), (0, -6, 90), 18),
+                          ("halterL", (0.12, -1, -0.15), (-4.5, 6, 100.6), 3.5)):
         if VIEWS and name not in VIEWS:
             continue
         cam = mk_blend.camera(c, d, s)

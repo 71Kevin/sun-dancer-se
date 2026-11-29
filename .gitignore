@@ -11,3 +11,6 @@ __pycache__/
 
 ESTADO.md
 tools/presets.local.json
+out_dev/
+dist_personal/
+out_public/

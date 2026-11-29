@@ -24,5 +24,33 @@
         "roughness_scale": 1,
         "subsurface_opacity": 1,
         "displacement_scale": 1
+    },
+    {
+        "texture": "Tinesh\\SunDancer\\SunScythe",
+        "emissive": true,
+        "emissive_scale": 1.5,
+        "emissive_color": [1.0, 0.93, 0.76],
+        "parallax": false,
+        "subsurface_foliage": false,
+        "subsurface": false,
+        "specular_level": 0.04,
+        "subsurface_color": [1, 1, 1],
+        "roughness_scale": 1,
+        "subsurface_opacity": 1,
+        "displacement_scale": 1
+    },
+    {
+        "texture": "Tinesh\\SunDancer\\GoldenSunScythe",
+        "emissive": true,
+        "emissive_scale": 1.5,
+        "emissive_color": [1.0, 0.93, 0.76],
+        "parallax": false,
+        "subsurface_foliage": false,
+        "subsurface": false,
+        "specular_level": 0.04,
+        "subsurface_color": [1, 1, 1],
+        "roughness_scale": 1,
+        "subsurface_opacity": 1,
+        "displacement_scale": 1
     }
 ]

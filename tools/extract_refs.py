@@ -1,6 +1,6 @@
 """Reads the UBE 2.0 reference meshes and BodySlide data from a Mod Organizer 2 mods folder (runs inside Blender).
 
-  blender --background --factory-startup --python tools/extract_refs.py -- <out_dir>
+  blender --background --factory-startup --python tools/extract_refs.py -- <out_dir> [--pure]
 
 Writes to <out_dir>:
   skeleton.pkl  global transforms of the XPMSSE female skeleton
@@ -34,17 +34,30 @@ SKELETON = os.path.join(MODS, r"XP32 Maximum Skeleton Special Extended\meshes\ac
 BS = r"CalienteTools\BodySlide"
 
 
+PURE = "--pure" in sys.argv     # (1.1) UBE's own sets even when an add-on is installed (the public packages)
+
+
 def slider_set(part):
     """(slider set name, osp file, shape data folder, source nif) of a UBE part: the Necoco add-on's set when that
-    add-on is installed (UBE's sliders plus the add-on's), else UBE's own set."""
+    add-on is installed (UBE's sliders plus the add-on's), else (or with --pure) UBE's own set."""
     base = "UBE SE 2.0 Release %s" % part
     addon = os.path.join(NECOCO, BS, "SliderSets", base + " - Necoco Add-on.osp")
-    if os.path.exists(addon):
+    if os.path.exists(addon) and not PURE:
         return base + " - Necoco Add-on", addon, base, base + ".nif"
     return base, os.path.join(UBE, BS, "SliderSets", base + ".osp"), base, base + ".nif"
 
 
 SETS = {key: slider_set(part) for key, part in (("body", "Body"), ("feet", "Feet"), ("hands", "Hands"))}
+# (1.1) --body 3ba: CBBE 3BA's slider sets (body: shapes 3BA, 3BA_Vagina, 3BA_Anus; feet and hands from CBBE)
+CBBE3BA = os.path.join(MODS, "CBBE 3BA")
+CBBE = os.path.join(MODS, "Caliente's Beautiful Bodies Enhancer -CBBE-")
+OSP_3BA = os.path.join(CBBE3BA, BS, "SliderSets", "SE 3BBB Amazing.osp")
+SETS_3BA = {"body": ("CBBE 3BBB Body Amazing", OSP_3BA, "SE 3BBB Amazing", "SE 3BBB Body Amazing v2.nif"),
+            "feet": ("CBBE 3BBB Feet", OSP_3BA, "CBBE", "CBBE Feet.nif"),
+            "hands": ("CBBE 3BBB Hands", OSP_3BA, "CBBE", "CBBE Hands.nif")}
+BODY_3BA = "--body" in sys.argv and sys.argv[sys.argv.index("--body") + 1].lower() == "3ba"
+if BODY_3BA:
+    SETS = SETS_3BA
 HEAD_NIF = os.path.join(UBE, r"meshes\!UBE\Head\FemaleHead_tangent.nif")
 HEAD_TRI = os.path.join(UBE, r"meshes\!UBE\Head\FemaleHead.tri")
 HEAD_CHARGEN = os.path.join(UBE, r"meshes\!UBE\Head\FemaleHeadCharGen.tri")
@@ -53,8 +66,22 @@ PRESET_FILES = [(os.path.join(MODS, path), names) for path, names in mk_testpres
 ]
 
 
+def shape_roots():
+    if BODY_3BA:
+        return (CBBE3BA, CBBE)
+    return (UBE,) if PURE else (UBE, NECOCO)
+
+
+def find_shapedata(folder, fname):
+    for root in shape_roots():
+        p = os.path.join(root, BS, "ShapeData", folder, fname)
+        if os.path.exists(p):
+            return p
+    raise FileNotFoundError(fname)
+
+
 def find_osd(folder, fname):
-    for root in (UBE, NECOCO):
+    for root in shape_roots():
         p = os.path.join(root, BS, "ShapeData", folder, fname)
         if os.path.exists(p):
             return p
@@ -93,7 +120,7 @@ def main(out_dir):
     print("skeleton nodes", len(skel))
     for key, (set_name, osp, folder, source) in SETS.items():
         sliders = mk_bs.read_slider_set(osp, set_name)
-        nif = mk_nif.NifFile(os.path.join(UBE, BS, "ShapeData", folder, source))
+        nif = mk_nif.NifFile(find_shapedata(folder, source))
         shapes = {s.name: mk_nif.read_shape(s) for s in nif.shapes}
         osd_cache, diffs = {}, {}
         for attrs, data in sliders:
@@ -130,5 +157,6 @@ def main(out_dir):
 
 
 if __name__ == "__main__":
-    argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else sys.argv[1:]
+    raw = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else sys.argv[1:]
+    argv = [a for k, a in enumerate(raw) if not a.startswith("--") and (k == 0 or raw[k - 1] != "--body")]
     main(argv[0])

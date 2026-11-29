@@ -4,6 +4,10 @@ import re
 import numpy as np
 
 MODS = os.environ.get("MK_MODS", r"C:\Modding\TrueNorth\mods")
+# slider sets of custom non-human race bodies (their own base shape and skin): their presets are no bodies the outfit
+# is worn on, and their extreme values skewed the fit's mixes and slider ends (round 8: the Mal0 race preset made the
+# briefs' sample fit diverge)
+EXCLUDE_SETS = ("mal0",)
 
 
 def read_preset(path, name=None):
@@ -54,6 +58,8 @@ def corpus(slider_attrs, mods_dir=MODS, weights=(0.0, 1.0), set_filter="UBE"):
                 m = re.search(r'set="([^"]*)"', attrs)
                 if set_filter and (not m or set_filter.lower() not in m.group(1).lower()):
                     continue
+                if m and any(x in m.group(1).lower() for x in EXCLUDE_SETS):
+                    continue
                 if pname in seen:
                     continue
                 seen.add(pname)
@@ -72,6 +78,40 @@ def extra_samples(work):
     if not os.path.exists(path):
         return []
     return [(e["name"], {k: float(v) for k, v in e["values"].items()}) for e in json.load(open(path, encoding="utf-8"))]
+
+
+def synthetic(real, count=150, seed=23, mix=0.3):
+    """Bodies mixed from the real presets: each starts from one sample and takes every slider's value from another
+    random sample with probability `mix` (the combinations stay within what presets do, but were not all made)."""
+    rng = np.random.default_rng(seed)
+    names = sorted({n for _, v in real for n in v})
+    out = []
+    for k in range(count):
+        base = dict(real[rng.integers(len(real))][1])
+        for n in names:
+            if rng.random() < mix:
+                base[n] = real[rng.integers(len(real))][1].get(n, 0.0)
+        out.append(("synthetic %03d" % k, base))
+    return out
+
+
+def extremes(real, min_abs=0.05):
+    """Each slider alone at the ends of the range the presets use."""
+    names = sorted({n for _, v in real for n in v})
+    out = []
+    for n in names:
+        vals = [v.get(n, 0.0) for _, v in real]
+        for x in sorted({min(vals), max(vals)}):
+            if abs(x) >= min_abs:
+                out.append(("%s %+.2f" % (n, x), {n: x}))
+    return out
+
+
+def fit_samples(slider_attrs, work, mods_dir=MODS, set_filter="UBE"):
+    """The bodies a garment is fitted and tested on: (real, synthetic, extremes), each a list of (name, values).
+    real: every installed preset at weights 0, 0.5 and 1 plus the extra samples (extra_samples)."""
+    real = corpus(slider_attrs, mods_dir, weights=(0.0, 0.5, 1.0), set_filter=set_filter) + extra_samples(work)
+    return real, synthetic(real), extremes(real)
 
 
 def apply(v, D, sliders, values):

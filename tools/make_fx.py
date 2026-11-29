@@ -33,6 +33,18 @@ PALETTES = {
                                                (1.0, (255, 220, 150))]),
     "GradEclipseUmbraSmoke": ("graddisguiseshader02.dds", [(0.0, (0, 0, 0)), (0.5, (20, 8, 30)),
                                                            (0.8, (60, 30, 70)), (1.0, (180, 120, 60))]),
+    # the Sun Scythe's Dawn Brand (1.1): the same effects in the colours of daybreak (pale rose, white gold, white)
+    "GradDawnCorona": ("gradflameench.dds", [(0.0, (0, 0, 0)), (0.15, (60, 40, 46)), (0.4, (220, 170, 130)),
+                                             (0.65, (255, 225, 170)), (0.85, (255, 244, 214)),
+                                             (1.0, (255, 255, 248))]),
+    "GradDawnFlare": ("gradfrosticeformorange.dds", [(0.0, (24, 16, 12)), (0.3, (210, 150, 110)),
+                                                     (0.55, (255, 214, 150)), (0.8, (255, 238, 200)),
+                                                     (1.0, (255, 255, 250))]),
+    "GradDawnSparks": ("gradfireexplosion.dds", [(0.0, (40, 30, 22)), (0.35, (240, 190, 130)),
+                                                 (0.65, (255, 232, 180)), (1.0, (255, 255, 245))]),
+    "GradDawnRadiance": ("graddarkarmor.dds", [(0.0, (0, 0, 0)), (0.35, (60, 46, 30)), (0.6, (180, 150, 100)),
+                                               (0.8, (250, 225, 170)), (0.92, (255, 244, 220)),
+                                               (1.0, (255, 255, 250))]),
 }
 
 

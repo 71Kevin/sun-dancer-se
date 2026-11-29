@@ -50,10 +50,14 @@ def shader(key, stem=STEM):
         # casting and no depth writes (a transparent veil must not hide what is behind it)
         return dict(BASE, Shader_Type=0, Shader_Flags_1=0x82400103, Shader_Flags_2=0x8010, Glossiness=24.0,
                     Spec_Str=0.6, Spec_Color=[1.0, 0.9, 0.75]), texset(stem)
+    if key == "sheer":
+        # (1.1) the sheer linen: the cloth's highlight, the veils' blending (double-sided, no shadow, no depth write)
+        return dict(BASE, Shader_Type=0, Shader_Flags_1=0x82400103, Shader_Flags_2=0x8010, Glossiness=38.0,
+                    Spec_Str=0.8, Spec_Color=[1.0, 0.96, 0.9]), texset(stem)
     raise KeyError(key)
 
 
-SHADERS = {k: shader(k) for k in ("cloth", "gold", "steel", "glow", "chiffon")}
+SHADERS = {k: shader(k) for k in ("cloth", "gold", "steel", "glow", "chiffon", "sheer")}
 CHIFFON_ALPHA = (0x00ED, 0)    # alpha blending (source alpha, one minus source alpha)
 
 # body sliders a garment does not follow (the skin under the garment is trimmed or covered)
@@ -152,7 +156,7 @@ class NifSet:
             alpha = INVISIBLE_ALPHA
         elif shader_key is not None:
             sh, tex = SHADERS[shader_key]
-            if shader_key == "chiffon":
+            if shader_key in ("chiffon", "sheer"):
                 alpha = CHIFFON_ALPHA
         else:
             sh, tex = shader, textures

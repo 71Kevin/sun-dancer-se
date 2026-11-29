@@ -149,6 +149,7 @@ def gold_thread_band(c, color, height, spec, d0, d1, motif="diamond", period=0.3
     color = color * (1 - inside[..., None]) + (ground[None, None] * (1 - gold[..., None]) + gcol * gold[..., None]) \
         * inside[..., None]
     height = height + 0.004 * inside + 0.004 * gold
+    c.opaque = np.maximum(getattr(c, "opaque", 0.0), inside)     # (1.1) embroidered bands stay opaque when sheer
     spec = spec * (1 - inside) + (0.08 * (1 - gold) + 0.55 * gold) * inside
     c.rough = c.rough * (1 - inside) + (0.7 * (1 - gold) + 0.32 * gold) * inside
     c.metal = c.metal * (1 - inside) + 0.85 * gold * inside
@@ -171,17 +172,71 @@ def linen(c):
             spec = spec * (1 - hem) + (0.08 + 0.45 * ray) * hem
             c.rough = c.rough * (1 - hem) + (0.7 - 0.38 * ray) * hem
             c.metal = c.metal * (1 - hem) + 0.85 * ray * hem
+            c.opaque = np.maximum(c.opaque, hem)
     elif c.key.startswith("brieftrim"):
         # the briefs' trim strips are laid out by arc length (U) and distance from the edge (V): the embroidered
-        # band (the cups' chevron) is as wide all along, and its inner edge is the seam to the plain cloth
+        # band is as wide all along, and its inner edge is the seam to the plain cloth. 1.1: the panels' own band
+        # (the diamond lattice at the panels' period), so briefs and loincloth read as one set
         edge = c.dist
         c.dist = np.maximum(c.V, F(0))
-        color, height, spec = gold_thread_band(c, color, height, spec, 0.05, 0.47, "chevron", 0.42)
+        color, height, spec = gold_thread_band(c, color, height, spec, 0.05, 0.47, "diamond", 0.38)
         c.dist = edge
     elif c.key.startswith("briefs_"):
         pass    # the briefs' cloth: plain linen (the trim strips carry the embroidery)
     else:
         color, height, spec = gold_thread_band(c, color, height, spec, 0.1, 0.52, "chevron", 0.42)
+    for kind, u0, v0, size in MOTIFS.get(c.key, ()):
+        color, height, spec = embroider(c, color, height, spec, kind, u0, v0, size)
+    # (1.1) opacity for the sheer items (the atlas alpha; the opaque items ignore it): an open linen gauze, a little
+    # denser along the threads; the embroidered bands, hems, ornaments and the rolled edge stay opaque. (Round 8, the
+    # user asked for a clearly sheerer cloth: about half as opaque, 0.20-0.28; round 7 had 0.40-0.52)
+    p = F(0.085)
+    weave = 0.5 + 0.5 * np.sin(F(2 * np.pi) * c.U / p) * np.sin(F(2 * np.pi) * c.V / p)
+    gauze = 0.2 + 0.08 * weave
+    edge = smoothstep(0.09, 0.04, c.dist) if c.dist is not None else 0.0
+    opaque = np.clip(np.maximum(getattr(c, "opaque", 0.0), edge), 0, 1)
+    c.alpha = (gauze * (1 - opaque) + opaque).astype(F)
+    return color, height, spec
+
+
+MOTIFS = {}     # island -> [(kind, u, v, size)]: ornaments placed by the mesh build (manifest "motifs")
+
+
+def embroider(c, color, height, spec, kind, u0, v0, size):
+    """(1.1) Gold-thread ornaments shared by the briefs and the loincloth: "sun" a small sun (a disc, a ring and
+    twelve rays, like the coins' stamp) centred at (u0, v0); "rays" a rising sun over a trim strip (rays fanning from
+    the edge, U = arc length, V = distance from the edge), centred at u0 along it, as tall as the band."""
+    du = c.U - F(u0)
+    dv = c.V - F(v0)
+    if kind == "sun":
+        r = np.hypot(du, dv) / F(size)
+        a = np.arctan2(dv, du)
+        ray_w = np.abs(fract(a / F(2 * np.pi / 12)) - 0.5) * 2
+        rays = smoothstep(0.45, 0.5, r) * smoothstep(1.0, 0.92, r) * smoothstep(0.24, 0.1, ray_w - (1.0 - r) * 0.7)
+        ring = smoothstep(0.06, 0.0, np.abs(r - 0.4))
+        core = smoothstep(0.28, 0.24, r)
+        m = np.clip(rays + ring + core, 0, 1)
+    else:
+        x = du / F(size)
+        y = np.clip(c.V / F(0.47), 0, 1.2)
+        inside = smoothstep(1.05, 0.95, np.abs(x)) * smoothstep(0.02, 0.06, c.V) * smoothstep(0.5, 0.44, c.V)
+        a = np.arctan2(y, x)
+        rr = np.hypot(x, y)
+        ray_w = np.abs(fract(a / F(np.pi / 9)) - 0.5) * 2
+        m = inside * np.clip(smoothstep(0.3, 0.26, rr) + smoothstep(0.22, 0.08, ray_w) * smoothstep(0.36, 0.42, rr),
+                             0, 1)
+        # clear the band's lattice behind the sun (bronze ground)
+        color = color * (1 - inside[..., None]) + rgb((84, 54, 30))[None, None] * inside[..., None]
+    if not np.any(m > 0):
+        return color, height, spec
+    c.opaque = np.maximum(getattr(c, "opaque", 0.0), smoothstep(0.0, 0.4, m))
+    tw = 0.5 + 0.5 * np.sin(F(2 * np.pi) * (c.U - c.V) / F(0.03))
+    gcol = rgb(THREAD)[None, None] * (0.85 + 0.15 * tw[..., None])
+    color = color * (1 - m[..., None]) + gcol * m[..., None]
+    height = height + 0.005 * m
+    spec = spec * (1 - m) + 0.55 * m
+    c.rough = c.rough * (1 - m) + 0.32 * m
+    c.metal = c.metal * (1 - m) + 0.85 * m
     return color, height, spec
 
 
@@ -326,7 +381,10 @@ def gold(c):
     color, height, spec = gold_base(c, worn=0.15 if k != "collar" else 0.03)
     if k == "collar":
         color, height, spec = torque(c, color, height, spec)
-    elif k in ("garter", "armletL", "armletR", "braceletL", "braceletR"):
+    elif k in ("garter", "armletL", "armletR", "braceletL", "braceletR", "belt0", "belt1", "belt2", "band0", "band1"):
+        # (round 9) the Loincloth's belt in gold takes the armlets' engraving: a raised middle ridge, sun-ray
+        # chevrons either side and a fine border line along each edge, on the lightly worn gold of the jewellery.
+        # (round 10) the Wrap's underbust band (band0/band1) the same
         mid = 0.5 * (c.V.min() + c.V.max()) if (c.mask > 0).any() else 0.0
         vs = c.V[c.mask > 0]
         lo, hi = (vs.min(), vs.max()) if len(vs) else (0, 1)
@@ -380,6 +438,35 @@ def gold(c):
     return color, height, spec
 
 
+# The scythes share one mesh and one atlas layout (texture_manifest_scythe.pkl); the theme picks the materials:
+# "eclipse" (the Eclipse Scythe: blackened steel, ebony, obsidian, ember edge) or "sun" (the Sun Scythe, 1.1: white
+# pearl enamel with a polished silver edge, pale ash haft, white leather grips, a pale sunstone disc, light gold and a
+# white-gold glow). Set by main() before painting.
+THEME = "eclipse"
+SUN = {"enamel": (228, 224, 216), "silver": (206, 210, 220), "filigree": (236, 206, 140), "fire": (255, 238, 196),
+       "core": (255, 251, 238), "dark": (214, 208, 196), "glow": (255, 238, 190), "wood": (176, 152, 120),
+       "disc": (238, 182, 104), "disc_rim": (252, 228, 172), "gold": (232, 200, 128)}
+SUN_PATCHES = {
+    "patch:strap": ((222, 214, 198), 0.22, 0.05, 0.55, 0.0, 0.0),
+    "patch:leather": ((222, 214, 198), 0.22, 0.05, 0.55, 0.0, 0.0),
+    "patch:gold": ((236, 206, 136), 0.85, 0.05, 0.2, 1.0, 0.9),
+    "patch:goldworn": ((214, 184, 120), 0.7, 0.07, 0.32, 1.0, 0.8),
+    "patch:steel": ((212, 216, 224), 0.75, 0.04, 0.16, 1.0, 0.85),
+    "patch:ember": ((255, 238, 196), 0.4, 0.05, 0.3, 0.0, 0.0),
+}
+SUN_GLOW = {"patch:ember": (255, 238, 190)}
+# (round 10) "gold" (the Golden Sun Scythe): the Sun Scythe's design in gold, as the Golden Sandals are the Sandals in
+# gold. Polished yellow gold blade with a bright pale-gold edge and its filigree engraved (not inlaid), brushed deeper
+# gold haft, the grips worked gold; the pale sunstone disc, the light gold fittings and the white-gold glow are the
+# Sun Scythe's (the same enchantment and effects)
+GOLDS = {"blade": (226, 182, 92), "edge": (248, 228, 168), "haft": (204, 156, 72)}
+GOLD_PATCHES = {
+    "patch:strap": ((214, 170, 86), 0.7, 0.06, 0.3, 1.0, 0.8),
+    "patch:leather": ((214, 170, 86), 0.7, 0.06, 0.3, 1.0, 0.8),
+    "patch:steel": ((244, 222, 160), 0.85, 0.04, 0.16, 1.0, 0.9),
+}
+
+
 def steel(c):
     import piece_scythe as ps
     x = c.U.astype(np.float64) / ps.UV_SCALE - ps.UV_X
@@ -391,14 +478,37 @@ def steel(c):
     mott = noise(c, c.seed + 1, 1.2 * c.scale * ps.UV_SCALE)
     grind = noise(c, c.seed + 2, 0.25 * c.scale * ps.UV_SCALE, octaves=2, su=1.6, sv=0.08)
     bevel = smoothstep(ps.EDGE_BAND + 1.2, ps.EDGE_BAND + 0.05, edge)
-    forged = rgb((30, 30, 34))[None, None] * (0.9 + 0.14 * hammer[..., None]) * (1 + 0.08 * mott[..., None])
-    polished = rgb((92, 94, 102))[None, None] * (1 + 0.08 * grind[..., None])
-    color = forged * (1 - bevel[..., None]) + polished * bevel[..., None]
-    height = 0.004 * hammer * (1 - bevel) + 0.002 * grind * bevel
-    spec = 0.3 + 0.05 * hammer + 0.45 * bevel
-    c.rough = 0.42 - 0.08 * hammer - 0.24 * bevel
-    c.metal = full(c, 1.0)
-    c.env = 0.55 + 0.35 * bevel
+    if THEME == "gold":
+        # (round 10) polished gold, the bevel brighter and paler, the filigree cut into it
+        body = rgb(GOLDS["blade"])[None, None] * (1 + 0.035 * mott[..., None] + 0.02 * grind[..., None])
+        polished = rgb(GOLDS["edge"])[None, None] * (1 + 0.04 * grind[..., None])
+        color = body * (1 - bevel[..., None]) + polished * bevel[..., None]
+        height = 0.0012 * mott * (1 - bevel) + 0.0015 * grind * bevel
+        spec = 0.75 + 0.15 * bevel
+        c.rough = 0.22 - 0.02 * mott - 0.08 * bevel
+        c.metal = full(c, 1.0)
+        c.env = 0.85 + 0.1 * bevel
+    elif THEME == "sun":
+        # white pearl enamel (a faint warm/cool shift like nacre, smooth, not metal) and a polished silver bevel
+        pearl = noise(c, c.seed + 3, 2.4 * c.scale * ps.UV_SCALE, octaves=2)
+        enamel = rgb(SUN["enamel"])[None, None] * (1 + 0.025 * mott[..., None]) + \
+            (rgb((6, 2, -4)) * F(1.0))[None, None] * pearl[..., None]
+        polished = rgb(SUN["silver"])[None, None] * (1 + 0.05 * grind[..., None])
+        color = enamel * (1 - bevel[..., None]) + polished * bevel[..., None]
+        height = 0.0012 * mott * (1 - bevel) + 0.0015 * grind * bevel
+        spec = 0.55 + 0.35 * bevel
+        c.rough = 0.2 - 0.04 * pearl - 0.08 * bevel
+        c.metal = 0.05 + 0.95 * bevel
+        c.env = 0.35 + 0.55 * bevel
+    else:
+        forged = rgb((30, 30, 34))[None, None] * (0.9 + 0.14 * hammer[..., None]) * (1 + 0.08 * mott[..., None])
+        polished = rgb((92, 94, 102))[None, None] * (1 + 0.08 * grind[..., None])
+        color = forged * (1 - bevel[..., None]) + polished * bevel[..., None]
+        height = 0.004 * hammer * (1 - bevel) + 0.002 * grind * bevel
+        spec = 0.3 + 0.05 * hammer + 0.45 * bevel
+        c.rough = 0.42 - 0.08 * hammer - 0.24 * bevel
+        c.metal = full(c, 1.0)
+        c.env = 0.55 + 0.35 * bevel
     # gold filigree: a line along the spine with a wave of curls, and a sun near the root
     line = smoothstep(0.07, 0.03, np.abs(spine - 1.15))
     wave = np.sin(F(2 * np.pi) * x.astype(F) / F(3.2)) * F(0.45)
@@ -408,8 +518,12 @@ def steel(c):
         smoothstep(0.1, 0.03, np.abs(fract(np.arctan2(y - 47.8, x + 6.0).astype(F) / F(2 * np.pi / 12)) - 0.5) *
                    r) * smoothstep(1.35, 1.45, r) * smoothstep(2.2, 2.0, r)
     m = np.clip(line + curl + sun, 0, 1)
-    gcol = rgb(GOLD)[None, None]
+    if THEME == "gold":
+        return engrave(c, color, height, spec, m, depth=0.003)
+    gcol = rgb(GOLD if THEME != "sun" else SUN["filigree"])[None, None]
     color = color * (1 - m[..., None]) + gcol * m[..., None]
+    if THEME == "sun":
+        c.metal = c.metal * (1 - m) + m
     height = height - 0.003 * m
     spec = spec * (1 - m) + 0.7 * m
     c.rough = c.rough * (1 - m) + 0.26 * m
@@ -426,26 +540,38 @@ def ember(c):
     s = np.clip(edge / ps.EDGE_BAND, 0, 1)
     flick = noise(c, c.seed, 0.35 * c.scale * ps.UV_SCALE, octaves=3)
     hot = (1 - s) ** 1.4 * (0.9 + 0.1 * flick)
-    dark = rgb((40, 26, 18))[None, None]
-    fire = rgb((246, 150, 46))[None, None]
+    sun = THEME in ("sun", "gold")     # (round 10) the golden scythe keeps the Sun Scythe's white-gold edge
+    dark = rgb((40, 26, 18) if not sun else SUN["dark"])[None, None]
+    fire = rgb((246, 150, 46) if not sun else SUN["fire"])[None, None]
     color = dark * (1 - hot[..., None]) + fire * hot[..., None]
-    color = color + rgb((255, 222, 150))[None, None] * ((1 - s) ** 7)[..., None] * 0.5
+    color = color + rgb((255, 222, 150) if not sun else SUN["core"])[None, None] * ((1 - s) ** 7)[..., None] * 0.5
     height = full(c, 0.0)
     spec = full(c, 0.6)
     c.rough = full(c, 0.3)
     c.metal = 0.6 * (1 - hot)
     c.env = 0.4 * (1 - hot)
-    c.glow = (rgb((255, 168, 60))[None, None] * (hot ** 1.2)[..., None]).astype(F)
+    c.glow = (rgb((255, 168, 60) if not sun else SUN["glow"])[None, None] * (hot ** 1.2)[..., None]).astype(F)
     return color, height, spec
 
 
 def wood(c):
     grain = noise(c, c.seed, 0.6 * c.scale, octaves=3, su=0.08, sv=3.0)
     fine = noise(c, c.seed + 1, 0.15 * c.scale, octaves=2, su=0.05, sv=2.0)
-    color = rgb((34, 22, 16))[None, None] * (1 + 0.18 * grain[..., None] + 0.08 * fine[..., None])
+    if THEME == "gold":
+        # (round 10) the haft in brushed gold, a little deeper than the blade: the ash's long grain becomes the
+        # lengthwise brushing
+        color = rgb(GOLDS["haft"])[None, None] * (1 + 0.05 * grain[..., None] + 0.03 * fine[..., None])
+        height = 0.0012 * grain + 0.0006 * fine
+        spec = 0.65 + 0.06 * grain
+        c.rough = 0.3 - 0.04 * grain
+        c.metal = full(c, 1.0)
+        c.env = 0.8 + 0.05 * grain
+        return color, height, spec
+    base = (34, 22, 16) if THEME != "sun" else SUN["wood"]      # ebony, or pale ash (Sun Scythe)
+    color = rgb(base)[None, None] * (1 + 0.18 * grain[..., None] + 0.08 * fine[..., None])
     height = 0.003 * grain + 0.001 * fine
-    spec = 0.34 + 0.06 * grain
-    c.rough = 0.38 - 0.06 * grain
+    spec = 0.34 + 0.06 * grain if THEME != "sun" else 0.22 + 0.05 * grain
+    c.rough = 0.38 - 0.06 * grain if THEME != "sun" else 0.5 - 0.06 * grain
     c.metal = full(c, 0.0)
     return color, height, spec
 
@@ -453,6 +579,19 @@ def wood(c):
 def obsidian(c):
     r = np.hypot(c.U, c.V)
     ripple = 0.5 + 0.5 * np.sin(r / F(0.22) + 2.0 * noise(c, c.seed, 1.2 * c.scale, octaves=2))
+    if THEME in ("sun", "gold"):
+        # pale sunstone: warm gold-orange with a sheen of fine glints (aventurescence), lighter toward the rim
+        glint = smoothstep(0.82, 0.95, noise(c, c.seed + 5, 0.05 * c.scale, octaves=1))
+        color = rgb(SUN["disc"])[None, None] * (0.9 + 0.16 * ripple[..., None])
+        color = color + rgb((40, 34, 24))[None, None] * glint[..., None]
+        rim = smoothstep(3.3, 3.85, r)
+        color = color * (1 - rim[..., None]) + rgb(SUN["disc_rim"])[None, None] * rim[..., None]
+        height = 0.0015 * ripple
+        spec = full(c, 0.8)
+        c.rough = 0.1 + 0.04 * ripple
+        c.metal = full(c, 0.0)
+        c.env = full(c, 0.6)
+        return color, height, spec
     color = rgb((14, 13, 18))[None, None] * (0.85 + 0.25 * ripple[..., None])
     rim = smoothstep(3.3, 3.85, r)
     color = color * (1 - rim[..., None]) + rgb((60, 30, 10))[None, None] * rim[..., None] * 0.6
@@ -759,6 +898,8 @@ def export_sets(work_dir, out_dir, stem, has_glow):
 
 
 def paint(manifest, work_dir, stem):
+    global MOTIFS
+    MOTIFS = manifest.get("motifs", {})
     size = manifest["size"]
     layout = manifest["layout"]
     parts = manifest["parts"]
@@ -836,21 +977,33 @@ def paint(manifest, work_dir, stem):
     return has_glow
 
 
-def main(work, out_dir, which=("outfit", "scythe"), sets=None, export_only=False):
+def main(work, out_dir, which=("outfit", "scythe", "sunscythe", "goldsunscythe"), sets=None, export_only=False):
     """sets: labels to export (default all); export_only: reuse the 8192 px sources in <work>\\tex (no repaint),
     e.g. to make the 2K and 4K sets later from the same painting."""
-    global SETS
+    global SETS, THEME, PATCHES, GLOW
     if sets:
         SETS = tuple(s for s in SETS if s[0] in sets)
     sys.path.insert(0, os.path.join(TOOLS, "pieces"))
     sys.path.insert(0, os.path.join(TOOLS, "lib"))
     tex_work = os.path.join(work, "tex")
+    base_patches, base_glow = dict(PATCHES), dict(GLOW)
     for kind in which:
         mpath = os.path.join(work, "texture_manifest.pkl" if kind == "outfit" else "texture_manifest_scythe.pkl")
         manifest = pickle.load(open(mpath, "rb"))
-        stem = manifest.get("stem", "SunDancer" if kind == "outfit" else "EclipseScythe")
-        has_glow = kind == "scythe" if export_only else paint(manifest, tex_work, stem)
-        export_sets(tex_work, out_dir, stem, has_glow and kind == "scythe")
+        # the Sun Scythe (1.1): the Eclipse Scythe's mesh and layout in the "sun" materials; (round 10) the Golden Sun
+        # Scythe: the same in the "gold" materials (the Sun Scythe's patches, then the gold ones over them)
+        THEME = {"sunscythe": "sun", "goldsunscythe": "gold"}.get(kind, "eclipse")
+        PATCHES = dict(base_patches)
+        GLOW = dict(base_glow)
+        if THEME in ("sun", "gold"):
+            PATCHES.update(SUN_PATCHES)
+            GLOW.update(SUN_GLOW)
+        if THEME == "gold":
+            PATCHES.update(GOLD_PATCHES)
+        stem = {"outfit": manifest.get("stem", "SunDancer"), "scythe": manifest.get("stem", "EclipseScythe"),
+                "sunscythe": "SunScythe", "goldsunscythe": "GoldenSunScythe"}[kind]
+        has_glow = kind != "outfit" if export_only else paint(manifest, tex_work, stem)
+        export_sets(tex_work, out_dir, stem, has_glow and kind != "outfit")
 
 
 if __name__ == "__main__":
@@ -862,4 +1015,4 @@ if __name__ == "__main__":
         args = args[:i] + args[i + 2:]
     export_only = "--export-only" in args
     args = [a for a in args if a != "--export-only"]
-    main(sys.argv[1], sys.argv[2], tuple(args) or ("outfit", "scythe"), sets, export_only)
+    main(sys.argv[1], sys.argv[2], tuple(args) or ("outfit", "scythe", "sunscythe", "goldsunscythe"), sets, export_only)
